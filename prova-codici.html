@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Prova lettura codici — ECOWATT</title>
+<!--
+  Pagina di prova (15/12/2026): il telefono sa leggere da solo QR e codici a barre?
+  Serve a decidere come fare la mappa degli ottimizzatori nella checklist FV.
+  Usa il lettore incorporato del browser (BarcodeDetector). Non manda niente a nessuno:
+  le letture restano sulla pagina e spariscono quando la chiudi.
+-->
+<style>
+:root { --scuro:#263026; --verde:#6AF812; --chiaro:#C1FF72; --grigio:#F4F4F4; --rosso:#b3261e; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin:0; font-family: system-ui, sans-serif; color: var(--scuro); background:#fff; font-size:16px; }
+header { background: var(--scuro); color:#fff; padding: 12px; }
+header h1 { margin:0; font-size:17px; }
+header p { margin:4px 0 0; font-size:13px; opacity:.85; }
+main { padding: 10px 10px 60px; max-width: 640px; margin: 0 auto; }
+.box { background: var(--grigio); border-radius: 10px; padding: 10px 12px; margin: 10px 0; font-size: 14px; line-height: 1.45; }
+.box > b { display:block; margin-bottom: 4px; }
+.si { color:#1b6e00; font-weight:700; } .no { color: var(--rosso); font-weight:700; }
+.bottoni { display:grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+button { font: inherit; font-size: 15px; padding: 12px 8px; border-radius: 10px; border: 2px solid var(--scuro); background:#fff; color: var(--scuro); }
+button.grande { grid-column: 1 / -1; background: var(--scuro); color:#fff; font-weight:700; font-size: 17px; padding: 14px; }
+button:disabled { opacity:.4; }
+#vista { position: relative; display:none; margin: 10px 0; border-radius: 12px; overflow: hidden; background:#000; }
+#vista video { width:100%; display:block; }
+#mirino { position:absolute; inset: 22% 12%; border: 3px solid var(--verde); border-radius: 10px; box-shadow: 0 0 0 999px #0005; transition: border-color .15s; }
+#mirino.ok { border-color: #fff; }
+#vista .comandi { position:absolute; left:8px; right:8px; bottom:8px; display:flex; gap:8px; }
+#vista .comandi button { flex:1; padding: 10px; background:#000a; color:#fff; border-color:#fff8; }
+#ultimo { position:absolute; left:8px; right:8px; top:8px; background: var(--verde); color: var(--scuro); font-weight:700; border-radius: 8px; padding: 8px; font-size: 15px; display:none; word-break: break-all; }
+ol { padding-left: 22px; margin: 0; }
+#lista li { margin: 6px 0; word-break: break-all; }
+#lista small { color:#555; }
+.nascosto { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Prova lettura codici — ECOWATT</h1>
+  <p>Il telefono legge da solo gli adesivi degli ottimizzatori?</p>
+</header>
+<main>
+  <div class="box" id="stato"><b>Il tuo telefono</b><span id="statoTesto">controllo…</span></div>
+
+  <div class="box">
+    <b>Come si prova</b>
+    <ol>
+      <li>Prima con un codice qualunque: il codice a barre di una scatola, il QR della checklist.</li>
+      <li>Poi con l'adesivo di un TS4, se ne hai uno a portata di mano.</li>
+      <li>Prova sia <b>Dal vivo</b> sia <b>Da una foto</b>.</li>
+      <li>Alla fine premi <b>Copia i risultati</b> e incollali nella chat, oppure fai uno screenshot.</li>
+    </ol>
+  </div>
+
+  <div class="bottoni">
+    <button class="grande" id="bVivo">📷 Leggi dal vivo</button>
+    <button id="bScatta">📸 Scatta una foto</button>
+    <button id="bGalleria">🖼️ Dalla galleria</button>
+  </div>
+  <input type="file" id="inScatta" accept="image/*" capture="environment" class="nascosto">
+  <input type="file" id="inGalleria" accept="image/*" class="nascosto">
+
+  <div id="vista">
+    <video id="video" playsinline muted></video>
+    <div id="mirino"></div>
+    <div id="ultimo"></div>
+    <div class="comandi">
+      <button id="bLuce" class="nascosto">🔦 Luce</button>
+      <button id="bStop">✋ Fine</button>
+    </div>
+  </div>
+
+  <div class="box">
+    <b>Codici letti</b>
+    <ol id="lista"></ol>
+    <div id="vuota">Ancora niente.</div>
+  </div>
+
+  <div class="bottoni">
+    <button class="grande" id="bCopia">📋 Copia i risultati</button>
+  </div>
+  <div class="box" style="font-size:12.5px">Questa pagina non manda niente a nessuno: le letture restano qui e spariscono quando la chiudi.</div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const NOMI = { qr_code: "QR", code_128: "Code 128", code_39: "Code 39", code_93: "Code 93", data_matrix: "Data Matrix",
+  ean_13: "EAN-13", ean_8: "EAN-8", upc_a: "UPC-A", upc_e: "UPC-E", itf: "ITF", codabar: "Codabar", pdf417: "PDF417", aztec: "Aztec" };
+const nome = f => NOMI[f] || f;
+const letti = [];
+let lettore = null, formati = [], flusso = null, inCorso = false, ultimoValore = "", ultimoQuando = 0;
+
+const browser = (() => {
+  const m = navigator.userAgent.match(/(Chrome|CriOS|Firefox|Version)\/([\d.]+)/);
+  const so = /Android/.test(navigator.userAgent) ? "Android" : /iPhone|iPad/.test(navigator.userAgent) ? "iPhone/iPad" : "PC";
+  return `${so}, ${m ? (m[1] === "Version" ? "Safari " : m[1].replace("CriOS", "Chrome") + " ") + m[2].split(".")[0] : "browser sconosciuto"}`;
+})();
+
+async function controlla() {
+  const t = $("#statoTesto");
+  if (!("BarcodeDetector" in window)) {
+    t.innerHTML = `<span class="no">Lettore incorporato: NON c'è.</span><br>${browser}.<br>` +
+      `Si può fare lo stesso, con un lettore aggiunto alla pagina: dillo a Claude.`;
+    ["#bVivo", "#bScatta", "#bGalleria"].forEach(s => $(s).disabled = true);
+    return;
+  }
+  try { formati = await BarcodeDetector.getSupportedFormats(); } catch (e) { formati = []; }
+  if (!formati.length) {
+    t.innerHTML = `<span class="no">Il lettore c'è ma non legge nessun formato.</span><br>${browser}.<br>` +
+      `Su Android di solito vuol dire che i Google Play Services non l'hanno ancora scaricato: riprova fra qualche minuto, con la rete.`;
+    return;
+  }
+  lettore = new BarcodeDetector({ formats: formati });
+  t.innerHTML = `<span class="si">Lettore incorporato: c'è.</span><br>${browser}.<br>Formati: ${formati.map(nome).join(", ")}.`;
+}
+
+function segnale() {
+  if (navigator.vibrate) navigator.vibrate(120);
+  try {
+    const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
+    o.frequency.value = 1400; g.gain.value = 0.15; o.connect(g); g.connect(a.destination);
+    o.start(); o.stop(a.currentTime + 0.09); o.onended = () => a.close();
+  } catch (e) {}
+}
+
+function aggiungi(codici, modo) {
+  const ora = Date.now();
+  for (const c of codici) {
+    if (modo === "dal vivo" && c.rawValue === ultimoValore && ora - ultimoQuando < 3000) continue;
+    ultimoValore = c.rawValue; ultimoQuando = ora;
+    letti.push({ valore: c.rawValue, formato: nome(c.format), modo, ora: new Date().toLocaleTimeString("it-IT") });
+    segnale();
+    if (modo === "dal vivo") {
+      const u = $("#ultimo"); u.textContent = `✔ ${nome(c.format)}: ${c.rawValue}`; u.style.display = "block";
+      $("#mirino").classList.add("ok"); setTimeout(() => $("#mirino").classList.remove("ok"), 400);
+    }
+  }
+  disegna();
+}
+
+function disegna() {
+  $("#vuota").style.display = letti.length ? "none" : "block";
+  $("#lista").innerHTML = letti.map(l => `<li><b>${l.valore.replace(/[<&]/g, ch => ch === "<" ? "&lt;" : "&amp;")}</b><br>` +
+    `<small>${l.formato === "—" ? "" : `${l.formato} · ${l.valore.length} caratteri · `}${l.modo} · ${l.ora}</small></li>`).join("");
+}
+
+async function dalVivo() {
+  try {
+    flusso = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+  } catch (e) {
+    alert("La fotocamera non si apre: " + e.message + "\nSe il telefono ha chiesto il permesso, va concesso.");
+    return;
+  }
+  const v = $("#video"); v.srcObject = flusso; await v.play();
+  $("#vista").style.display = "block"; $("#bVivo").disabled = true; $("#ultimo").style.display = "none";
+  const traccia = flusso.getVideoTracks()[0];
+  const cap = traccia.getCapabilities ? traccia.getCapabilities() : {};
+  $("#bLuce").classList.toggle("nascosto", !cap.torch);
+  $("#vista").scrollIntoView({ behavior: "smooth", block: "start" });
+  inCorso = true;
+  const giro = async () => {
+    if (!inCorso) return;
+    try { const c = await lettore.detect(v); if (c.length) aggiungi(c, "dal vivo"); } catch (e) {}
+    setTimeout(giro, 150);
+  };
+  giro();
+}
+
+function ferma() {
+  inCorso = false;
+  if (flusso) flusso.getTracks().forEach(t => t.stop());
+  flusso = null; $("#vista").style.display = "none"; $("#bVivo").disabled = false;
+}
+
+let luce = false;
+$("#bLuce").onclick = async () => {
+  luce = !luce;
+  try { await flusso.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: luce }] }); } catch (e) { luce = false; }
+};
+
+async function daFoto(e) {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try {
+    const img = await createImageBitmap(f);
+    const c = await lettore.detect(img);
+    if (c.length) aggiungi(c, "da foto");
+    else { letti.push({ valore: "(nessun codice trovato in questa foto)", formato: "—", modo: "da foto", ora: new Date().toLocaleTimeString("it-IT") }); disegna(); }
+  } catch (err) { alert("Non riesco a leggere la foto: " + err.message); }
+}
+
+$("#bVivo").onclick = dalVivo;
+$("#bStop").onclick = ferma;
+$("#bScatta").onclick = () => $("#inScatta").click();
+$("#bGalleria").onclick = () => $("#inGalleria").click();
+$("#inScatta").onchange = daFoto;
+$("#inGalleria").onchange = daFoto;
+$("#bCopia").onclick = async () => {
+  const testo = [`Prova lettura codici — ${new Date().toLocaleString("it-IT")}`, $("#statoTesto").innerText, "",
+    ...letti.map((l, i) => `${i + 1}. ${l.valore} [${l.formato}, ${l.modo}]`)].join("\n");
+  try { await navigator.clipboard.writeText(testo); alert("Copiato: ora incollalo nella chat."); }
+  catch (e) { alert("Non riesco a copiare: fai uno screenshot."); }
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) ferma(); });
+controlla();
+</script>
+</body>
+</html>
